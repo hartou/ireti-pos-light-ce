@@ -22,6 +22,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - Repository references in all configuration files
 - Container registry paths in deployment scripts
+- Stripe checkout completion crashed with `ValueError: Not naive datetime` when saving the finished receipt, so successful card payments never reached the receipt screen
+- Re-saving an existing transaction no longer records its product lines and inventory deduction a second time
+- Stripe checkout completion now checks the PaymentIntent status with Stripe when the webhook has not arrived yet, instead of showing the payment-failed page for a successful charge
 
 ## [0.0.2] - 2025-08-17
 

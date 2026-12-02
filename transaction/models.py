@@ -49,8 +49,13 @@ class transaction(models.Model):
         return latest_payment.status if latest_payment else 'pending'
 
     def save(self,*args,**kwargs):
-        self.transaction_dt = timezone.localize(self.transaction_dt)
+        is_new = self._state.adding
+        if self.transaction_dt.tzinfo is None:
+            self.transaction_dt = timezone.localize(self.transaction_dt)
         super().save(*args, **kwargs)
+        if not is_new:
+            # Line items and stock were already recorded when the transaction was created.
+            return self
         for product_item in eval(self.products):
             try: item = product.objects.get(barcode = product_item['barcode'])
             except: item = product.objects.get(barcode = product_item['barcode'].split("_")[0])

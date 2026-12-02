@@ -44,7 +44,10 @@ class StripePaymentService:
     """
     
     STRIPE_API_BASE_URL = "https://api.stripe.com/v1"
-    
+
+    # Local statuses that Stripe will not move away from on its own.
+    FINAL_PAYMENT_STATUSES = ('succeeded', 'failed', 'canceled')
+
     def __init__(self):
         """Initialize the Stripe service with API configuration."""
         self._configure_stripe()
@@ -790,6 +793,10 @@ class StripePaymentService:
         """
         if transaction_obj.has_stripe_payment:
             latest_payment = transaction_obj.payment_transactions.order_by('-created_at').first()
+            if latest_payment and latest_payment.status not in self.FINAL_PAYMENT_STATUSES:
+                # The browser redirects here right after Stripe.js confirms the
+                # payment, usually before the webhook arrives, so ask Stripe.
+                self.sync_payment_status(latest_payment)
             if latest_payment and latest_payment.status == 'succeeded':
                 # Transaction payment is complete
                 logger.info(f"Transaction {transaction_obj.transaction_id} payment completed")
@@ -798,6 +805,43 @@ class StripePaymentService:
                 logger.warning(f"Transaction {transaction_obj.transaction_id} payment failed")
                 
         return transaction_obj
+
+    def sync_payment_status(self, payment_transaction):
+        """
+        Refresh a PaymentTransaction's status from its Stripe PaymentIntent.
+
+        Errors talking to Stripe are logged and leave the local record unchanged,
+        so callers can fall back to the webhook updating it later.
+
+        Args:
+            payment_transaction: PaymentTransaction instance
+
+        Returns:
+            The (possibly updated) PaymentTransaction instance
+        """
+        if not payment_transaction.stripe_payment_intent_id:
+            return payment_transaction
+
+        try:
+            intent_data = self.retrieve_payment_intent(payment_transaction.stripe_payment_intent_id)
+        except PaymentIntentError as e:
+            logger.warning(
+                f"Could not refresh PaymentIntent {payment_transaction.stripe_payment_intent_id}: {e}"
+            )
+            return payment_transaction
+
+        stripe_status = intent_data.get('status')
+        if not stripe_status:
+            return payment_transaction
+
+        payment_transaction.stripe_status = stripe_status
+        payment_transaction.status = self._map_stripe_status(stripe_status)
+        last_error = intent_data.get('last_payment_error')
+        if last_error:
+            payment_transaction.failure_reason = last_error.get('message', 'Unknown error')
+            payment_transaction.last_payment_error = json.dumps(last_error)
+        payment_transaction.save()
+        return payment_transaction
 
     def create_payment_for_transaction(self, transaction_obj):
         """

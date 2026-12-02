@@ -136,6 +136,66 @@ class StripeTransactionIntegrationTest(TestCase):
             # Test that Stripe transaction without payment records returns pending
             self.assertEqual(stripe_transaction.stripe_payment_status, 'pending')
 
+    def _stripe_transaction_with_payment(self, status):
+        with patch('transaction.models.transaction.save', new=lambda self, *args, **kwargs: super(transaction, self).save(*args, **kwargs)):
+            stripe_transaction = transaction.objects.create(
+                transaction_id='SYNC001',
+                transaction_dt=datetime(2025, 9, 2, 12, 0, 0),
+                user=self.user,
+                total_sale=Decimal('21.98'),
+                sub_total=Decimal('20.00'),
+                tax_total=Decimal('1.98'),
+                deposit_total=Decimal('0.00'),
+                payment_type='STRIPE',
+                receipt='Payment pending...',
+                products='[]'
+            )
+        payment = PaymentTransaction.objects.create(
+            transaction=stripe_transaction,
+            amount=Decimal('21.98'),
+            status=status,
+            stripe_payment_intent_id='pi_test_sync',
+        )
+        return stripe_transaction, payment
+
+    @patch('payments.services.StripePaymentService.retrieve_payment_intent')
+    def test_update_status_syncs_pending_payment_from_stripe(self, mock_retrieve):
+        """A pending payment is refreshed from Stripe instead of waiting for the webhook."""
+        mock_retrieve.return_value = {'id': 'pi_test_sync', 'status': 'succeeded'}
+        stripe_transaction, payment = self._stripe_transaction_with_payment('pending')
+
+        StripePaymentService().update_transaction_payment_status(stripe_transaction)
+
+        mock_retrieve.assert_called_once_with('pi_test_sync')
+        payment.refresh_from_db()
+        self.assertEqual(payment.status, 'succeeded')
+        self.assertEqual(payment.stripe_status, 'succeeded')
+        self.assertIsNotNone(payment.processed_at)
+        self.assertEqual(stripe_transaction.stripe_payment_status, 'succeeded')
+
+    @patch('payments.services.StripePaymentService.retrieve_payment_intent')
+    def test_update_status_skips_stripe_for_final_payment(self, mock_retrieve):
+        """Payments already in a final state are not re-fetched."""
+        stripe_transaction, payment = self._stripe_transaction_with_payment('failed')
+
+        StripePaymentService().update_transaction_payment_status(stripe_transaction)
+
+        mock_retrieve.assert_not_called()
+        payment.refresh_from_db()
+        self.assertEqual(payment.status, 'failed')
+
+    @patch('payments.services.StripePaymentService._make_stripe_request')
+    def test_update_status_keeps_local_status_when_stripe_unreachable(self, mock_stripe_request):
+        """A Stripe API error leaves the local record alone instead of raising."""
+        mock_stripe_request.side_effect = Exception('Network error: timed out')
+        stripe_transaction, payment = self._stripe_transaction_with_payment('pending')
+
+        StripePaymentService().update_transaction_payment_status(stripe_transaction)
+
+        payment.refresh_from_db()
+        self.assertEqual(payment.status, 'pending')
+        self.assertIsNone(payment.stripe_status)
+
     def test_stripe_status_mapping(self):
         """Test the Stripe status mapping functionality."""
         stripe_service = StripePaymentService()
