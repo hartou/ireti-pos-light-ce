@@ -428,8 +428,13 @@ class StripePaymentService:
                          getattr(settings, 'STRIPE_WEBHOOK_SECRET', None))
         
         if not webhook_secret:
-            logger.warning("STRIPE_WEBHOOK_SECRET not configured - webhook verification disabled")
-            return True  # Allow webhooks if no secret configured (dev mode)
+            if settings.DEBUG:
+                logger.warning("STRIPE_WEBHOOK_SECRET not configured - webhook verification disabled")
+                return True  # Allow webhooks if no secret configured (dev mode)
+            # The webhook endpoint is public, so never accept unverified
+            # events outside development.
+            logger.error("STRIPE_WEBHOOK_SECRET not configured - rejecting webhook")
+            return False
         
         try:
             # Parse the signature header
@@ -579,8 +584,9 @@ class StripePaymentService:
             
             old_status = payment_transaction.status
             
-            # Update payment transaction
-            payment_transaction.status = new_status
+            # Update payment transaction. `status` only accepts our own
+            # choices; the raw Stripe status goes in `stripe_status`.
+            payment_transaction.status = self._map_stripe_status(new_status)
             payment_transaction.stripe_status = new_status
             
             # Handle specific events and record metrics
@@ -598,6 +604,7 @@ class StripePaymentService:
             elif event_type == 'payment_intent.payment_failed':
                 failure_reason = payment_intent.get('last_payment_error', {}).get('message', 'Unknown error')
                 error_code = payment_intent.get('last_payment_error', {}).get('code', 'unknown')
+                payment_transaction.status = 'failed'
                 payment_transaction.failure_reason = failure_reason
                 payment_transaction.last_payment_error = json.dumps(payment_intent.get('last_payment_error', {}))
                 logger.info(f"Payment failed: {payment_intent_id} - {failure_reason}")

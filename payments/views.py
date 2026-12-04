@@ -29,7 +29,7 @@ from django.template.loader import get_template
 # DRF and documentation imports
 from rest_framework.views import APIView
 from rest_framework.response import Response
-from rest_framework.permissions import IsAuthenticated
+from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework import status
 from drf_spectacular.utils import extend_schema, extend_schema_view, OpenApiParameter, OpenApiExample
 from drf_spectacular.types import OpenApiTypes
@@ -517,7 +517,12 @@ class StripeWebhookView(PaymentAPIView):
     This view receives and processes webhook events from Stripe to keep
     local payment records in sync with Stripe's system.
     """
-    
+
+    # Stripe calls this without a session; the Stripe-Signature check in
+    # post() is what authenticates the request.
+    authentication_classes = []
+    permission_classes = [AllowAny]
+
     def post(self, request):
         """Handle incoming Stripe webhook events."""
         try:

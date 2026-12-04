@@ -45,6 +45,8 @@ class PaymentAPIViewTest(StripeTestCase):
         mock_settings = self.settings_patcher.start()
         mock_settings.STRIPE_SECRET_KEY = self.stripe_test_secret
         mock_settings.STRIPE_WEBHOOK_SECRET = self.webhook_secret
+        # Checked first by verify_webhook_signature; a MagicMock here would win.
+        mock_settings.STRIPE_WEBHOOK_ENDPOINT_SECRET = None
         mock_settings.POS_VERSION = '1.0.0'
     
     def tearDown(self):

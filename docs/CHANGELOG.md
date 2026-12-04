@@ -20,6 +20,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Improved Docker container registry instructions
 
 ### Fixed
+- Stripe webhooks never reached the handler: every POST under `/payments/` returned 500 because the payment audit middleware ran before authentication, and the webhook view then required a logged-in user (403 for Stripe)
+- `payment_intent.*` webhooks stored Stripe's raw status (e.g. `requires_payment_method`) in `PaymentTransaction.status`; it is now mapped to our statuses, and `payment_intent.payment_failed` marks the payment `failed`
+- Webhooks are rejected when no webhook secret is configured, unless `DEBUG` is on
 - Repository references in all configuration files
 - Container registry paths in deployment scripts
 

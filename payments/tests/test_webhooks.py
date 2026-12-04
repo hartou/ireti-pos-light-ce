@@ -122,7 +122,7 @@ class StripeWebhookTest(TestCase):
         
         # Check that local transaction status was updated
         self.payment_transaction.refresh_from_db()
-        self.assertEqual(self.payment_transaction.status, 'requires_payment_method')
+        self.assertEqual(self.payment_transaction.status, 'failed')
     
     @patch('payments.views.settings.STRIPE_WEBHOOK_SECRET', 'whsec_test_secret_key_12345')
     def test_webhook_duplicate_event_idempotency(self):

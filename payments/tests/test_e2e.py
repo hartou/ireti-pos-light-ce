@@ -303,7 +303,7 @@ class PaymentWorkflowE2ETest(TestCase):
         
         # Verify transaction status was updated
         transaction = PaymentTransaction.objects.get(id=local_transaction_id)
-        self.assertEqual(transaction.status, 'requires_payment_method')
+        self.assertEqual(transaction.status, 'failed')
         
         # Verify webhook was processed
         webhook = PaymentWebhook.objects.get(stripe_event_id='evt_payment_failed')

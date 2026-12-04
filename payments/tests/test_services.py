@@ -38,6 +38,8 @@ class StripePaymentServiceTest(StripeTestCase):
         mock_settings.STRIPE_SECRET_KEY = self.stripe_test_secret
         mock_settings.STRIPE_API_VERSION = '2024-06-20'
         mock_settings.STRIPE_WEBHOOK_SECRET = self.webhook_secret
+        # Checked first by verify_webhook_signature; a MagicMock here would win.
+        mock_settings.STRIPE_WEBHOOK_ENDPOINT_SECRET = None
         
         # Initialize service with mocked settings
         self.service = StripePaymentService()
@@ -382,6 +384,21 @@ class StripePaymentServiceTest(StripeTestCase):
         is_valid = self.service.verify_webhook_signature(payload, signature_header)
         self.assertFalse(is_valid)
 
+    def test_verify_webhook_signature_without_secret(self):
+        """Without a webhook secret, only DEBUG skips verification."""
+        payload = b'{"id": "evt_test_123", "type": "payment_intent.succeeded"}'
+        signature_header = f"t={int(timezone.now().timestamp())},v1=unsigned"
+
+        for debug, expected in ((False, False), (True, True)):
+            with self.subTest(DEBUG=debug), patch('payments.services.settings') as mock_settings:
+                mock_settings.STRIPE_WEBHOOK_ENDPOINT_SECRET = None
+                mock_settings.STRIPE_WEBHOOK_SECRET = None
+                mock_settings.DEBUG = debug
+                self.assertIs(
+                    self.service.verify_webhook_signature(payload, signature_header),
+                    expected,
+                )
+
 
 class StripeServiceWebhookTest(StripeTestCase):
     """Test webhook processing functionality."""
@@ -395,6 +412,8 @@ class StripeServiceWebhookTest(StripeTestCase):
         mock_settings = self.settings_patcher.start()
         mock_settings.STRIPE_SECRET_KEY = self.stripe_test_secret
         mock_settings.STRIPE_WEBHOOK_SECRET = self.webhook_secret
+        # Checked first by verify_webhook_signature; a MagicMock here would win.
+        mock_settings.STRIPE_WEBHOOK_ENDPOINT_SECRET = None
         
         self.service = StripePaymentService()
         
@@ -454,7 +473,64 @@ class StripeServiceWebhookTest(StripeTestCase):
         webhook = PaymentWebhook.objects.get(stripe_event_id='evt_test_123')
         self.assertTrue(webhook.processed)
         self.assertEqual(webhook.event_type, 'payment_intent.succeeded')
-    
+
+    def test_process_payment_intent_payment_failed_webhook(self):
+        """payment_failed marks the payment failed and keeps the raw Stripe status."""
+        event_data = {
+            'id': 'evt_test_failed',
+            'type': 'payment_intent.payment_failed',
+            'data': {
+                'object': {
+                    'id': 'pi_test_1234567890',
+                    'object': 'payment_intent',
+                    'status': 'requires_payment_method',
+                    'amount': 1000,
+                    'currency': 'usd',
+                    'last_payment_error': {
+                        'code': 'card_declined',
+                        'message': 'Your card was declined.'
+                    }
+                }
+            }
+        }
+
+        result = self.service.process_webhook_event(event_data)
+
+        self.assertEqual(result['status'], 'processed')
+        self.payment_transaction.refresh_from_db()
+        self.assertEqual(self.payment_transaction.status, 'failed')
+        self.assertEqual(self.payment_transaction.stripe_status, 'requires_payment_method')
+        self.assertEqual(self.payment_transaction.failure_reason, 'Your card was declined.')
+
+    def test_process_payment_intent_webhook_maps_status(self):
+        """Other payment_intent events store one of our status choices."""
+        valid_statuses = dict(PaymentTransaction.PAYMENT_STATUS_CHOICES)
+        cases = [
+            ('payment_intent.requires_action', 'requires_action', 'pending'),
+            ('payment_intent.processing', 'processing', 'processing'),
+            ('payment_intent.amount_capturable_updated', 'requires_capture', 'processing'),
+        ]
+        for index, (event_type, stripe_status, expected) in enumerate(cases):
+            with self.subTest(event_type=event_type):
+                self.service.process_webhook_event({
+                    'id': f'evt_test_map_{index}',
+                    'type': event_type,
+                    'data': {
+                        'object': {
+                            'id': 'pi_test_1234567890',
+                            'object': 'payment_intent',
+                            'status': stripe_status,
+                            'amount': 1000,
+                            'currency': 'usd'
+                        }
+                    }
+                })
+
+                self.payment_transaction.refresh_from_db()
+                self.assertEqual(self.payment_transaction.status, expected)
+                self.assertIn(self.payment_transaction.status, valid_statuses)
+                self.assertEqual(self.payment_transaction.stripe_status, stripe_status)
+
     def test_process_duplicate_webhook_event(self):
         """Test that duplicate webhook events are handled properly."""
         # Create existing webhook record
